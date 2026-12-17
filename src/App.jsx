@@ -6,6 +6,7 @@ import ConfigModal from './components/ConfigModal';
 import TerminalSetupModal from './components/TerminalSetupModal';
 import { authService, PERFIS } from './services/auth';
 import { storageService } from './services/storage';
+import CloudLoginGate from './components/CloudLoginGate';
 
 export default function App() {
   // Verifica se o usuário abriu pelo QR code com ?connect=terminal ou #conectar
@@ -173,6 +174,7 @@ export default function App() {
 
   return (
     <div className="w-full h-full min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
+      <CloudLoginGate />
       {activeEnvironment.type === 'cashier' && (
         <CashierView 
           environment={activeEnvironment}

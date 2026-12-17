@@ -1,6 +1,7 @@
 // Camada de armazenamento e sincronização (Firebase Firestore na Nuvem + Sincronizador Local de Alta Performance)
 
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import {
   getFirestore,
   collection,
@@ -32,6 +33,7 @@ const DOC_ROUTING = 'roteamento';
 const DOC_SECURITY = 'seguranca';
 const DOC_SYSTEM = 'sistema';
 const DOC_TIME_LIMITS = 'tempos_pedidos';
+const DOC_ACCESS = 'acessos';
 const LOCAL_SCREENS_LOCKED_KEY = 'cantina_screens_locked';
 const FIREBASE_ENABLED_KEY = 'cantina_firebase_enabled';
 const LOCAL_FIRESTORE_METRICS_KEY = 'cantina_firestore_metrics';
@@ -39,12 +41,12 @@ const LOCAL_FIRESTORE_METRICS_KEY = 'cantina_firestore_metrics';
 // Configuração padrão lida a partir das variáveis de ambiente (.env)
 // Banco Cloud Firestore hospedado no projeto Firebase carga-patrimonio (onde os dados estão ativos)
 export const DEFAULT_FIREBASE_CONFIG = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyAujmh1TuWRCS53zz1BZXIQvgHbXVibKwo",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "carga-patrimonio.firebaseapp.com",
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "carga-patrimonio",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "carga-patrimonio.firebasestorage.app",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "478068393511",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:478068393511:web:d61f883ee1c1506887b002"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyC3Kaas0J2aoVjE-8CLUP7bFDd1xYCNtEk",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "cantina-express-32161.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "cantina-express-32161",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "cantina-express-32161.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "863820186259",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:863820186259:web:03fab2dcfc369e386b8366"
 };
 
 // BroadcastChannel para sincronização instantânea entre abas no mesmo navegador
@@ -111,9 +113,9 @@ class StorageService {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        // Se a configuração salva apontava para cantina-express-32161 (onde o Firestore não está habilitado no GCP gerando PERMISSION_DENIED),
-        // descarta e utiliza o banco funcional em carga-patrimonio
-        if (parsed && (parsed.projectId === 'cantina-express-32161' || (parsed.authDomain && parsed.authDomain.includes('cantina-express-32161')))) {
+        // A cantina tem banco próprio (cantina-express-32161). Aparelhos antigos podem ter salvo o
+        // projeto carga-patrimonio, que era usado emprestado: descarta e usa o banco da cantina
+        if (parsed && (parsed.projectId === 'carga-patrimonio' || (parsed.authDomain && parsed.authDomain.includes('carga-patrimonio')))) {
           localStorage.removeItem(FIREBASE_CONFIG_KEY);
         } else if (parsed && parsed.projectId && parsed.apiKey) {
           return parsed;
@@ -123,7 +125,7 @@ class StorageService {
       }
     }
 
-    if (import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_API_KEY.length > 10 && import.meta.env.VITE_FIREBASE_PROJECT_ID !== 'cantina-express-32161') {
+    if (import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_API_KEY.length > 10 && import.meta.env.VITE_FIREBASE_PROJECT_ID !== 'carga-patrimonio') {
       return {
         apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
         authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -398,14 +400,20 @@ class StorageService {
     try {
       this.app = getApps().length > 0 ? getApp() : initializeApp(config);
       this.db = getFirestore(this.app);
-      this.isFirebaseReady = true;
-      this.notifyConnectionStatus();
-      console.log('✅ Firebase Firestore conectado com sucesso ao projeto:', config.projectId);
-      
-      // Inicia o listener em tempo real imediatamente
-      this.startFirestoreListener();
-      setTimeout(() => this.purgeLegacyOrders(), 1200);
-      setTimeout(() => this.syncLocalConfigsToCloudIfEmpty(), 2000);
+      // O banco só é usado com login (exigência das regras do Firestore)
+      if (this.unsubscribeAuth) this.unsubscribeAuth();
+      this.unsubscribeAuth = onAuthStateChanged(getAuth(this.app), (user) => {
+        if (!this.isFirebaseEnabled()) return;
+        this.stopFirestoreListeners();
+        this.isFirebaseReady = !!user;
+        this.setAccessState(user ? 'ok' : 'login');
+        this.notifyConnectionStatus();
+        if (!user) return;
+        console.log('✅ Firebase Firestore conectado ao projeto:', config.projectId);
+        this.startFirestoreListener();
+        setTimeout(() => this.purgeLegacyOrders(), 1200);
+        setTimeout(() => this.syncLocalConfigsToCloudIfEmpty(), 2000);
+      });
       return true;
     } catch (e) {
       console.error('❌ Falha ao inicializar Firebase:', e);
@@ -441,6 +449,13 @@ class StorageService {
         this.notifyOrderSubscribers(list);
       }, (error) => {
         this.handleCloudError(error);
+        if (error?.code === 'permission-denied') {
+          this.isFirebaseReady = false;
+          this.stopFirestoreListeners();
+          this.setAccessState('negado');
+          this.notifyConnectionStatus();
+          return;
+        }
         console.error('⚠️ [Firestore Realtime] Erro no onSnapshot, agendando reconexão:', error);
         if (!this.isReconnecting) {
           this.isReconnecting = true;
@@ -714,6 +729,33 @@ class StorageService {
   broadcastEnvironments(environments) {
     if (syncChannel) {
       syncChannel.postMessage({ type: 'ENVIRONMENTS_UPDATED', payload: environments });
+    }
+  }
+
+  // Estado do acesso à nuvem: 'login' (falta entrar), 'negado' (conta sem permissão) ou 'ok'
+  setAccessState(state) {
+    this.accessState = state;
+    window.dispatchEvent(new CustomEvent('cantina_access_changed', { detail: state }));
+  }
+
+  // E-mails liberados no banco. Só o administrador consegue gravar (regras do Firestore)
+  async saveAccessRulesCloud(rules) {
+    if (!this.isFirebaseReady || !this.db) return;
+    try {
+      const emails = [...new Set(Object.values(rules).flat())];
+      await setDoc(doc(this.db, COLLECTION_SETTINGS, DOC_ACCESS), { emails, rules, updatedAt: serverTimestamp() });
+    } catch (err) {
+      console.error('Erro ao salvar e-mails liberados na nuvem:', err);
+    }
+  }
+
+  async loadAccessRulesCloud() {
+    if (!this.db) return null;
+    try {
+      const snap = await getDoc(doc(this.db, COLLECTION_SETTINGS, DOC_ACCESS));
+      return snap.exists() ? snap.data().rules || null : null;
+    } catch (_) {
+      return null;
     }
   }
 

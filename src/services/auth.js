@@ -39,6 +39,12 @@ class AuthService {
 
           // Se logou com o Google, verifica automaticamente o perfil correspondente ao email
           if (user?.email) {
+            storageService.loadAccessRulesCloud().then((rules) => {
+              if (!rules) return;
+              localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(rules));
+              const profile = this.getProfileForEmail(user.email);
+              if (profile) this.setActiveProfile(profile);
+            });
             const matchedProfile = this.getProfileForEmail(user.email);
             if (matchedProfile) {
               this.setActiveProfile(matchedProfile);
@@ -145,11 +151,9 @@ class AuthService {
             let finalName = normalizeCasing(env.name || defaultMatch?.name || env.id);
             if (env.id === 'COZINHA' && (finalName.toUpperCase().includes('COZINHA 1') || finalName.toUpperCase() === 'COZINHA' || finalName.toUpperCase() === 'COZINHA PIZZA')) {
               finalName = 'Cozinha Pizza';
-              hadLegacyJunk = true;
             }
             if (env.id === 'COZINHA_2' && (finalName.toUpperCase() === 'COZINHA 2' || finalName.toUpperCase() === 'COZINHA_2')) {
               finalName = 'Cozinha 2';
-              hadLegacyJunk = true;
             }
             let finalShortName = normalizeCasing(env.shortName || finalName);
             if (finalName !== env.name || finalShortName !== env.shortName) {
@@ -185,8 +189,7 @@ class AuthService {
 
           if (hadLegacyJunk || missingSystemDefaults.length > 0) {
             localStorage.setItem(ENVIRONMENTS_STORAGE_KEY, JSON.stringify(finalResult));
-            storageService.broadcastEnvironments(finalResult);
-            storageService.saveEnvironmentsCloud(finalResult);
+            // Ler não grava na nuvem: isso gerava loop infinito de escrita no Firestore
           }
           return finalResult;
         }
@@ -197,7 +200,6 @@ class AuthService {
 
     try {
       localStorage.setItem(ENVIRONMENTS_STORAGE_KEY, JSON.stringify(DEFAULT_ENVIRONMENTS));
-      storageService.saveEnvironmentsCloud(DEFAULT_ENVIRONMENTS);
     } catch (_) {}
     return DEFAULT_ENVIRONMENTS;
   }
@@ -354,6 +356,8 @@ class AuthService {
 
   saveEmailRules(rules) {
     localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(rules));
+    // Libera os mesmos e-mails no banco (as regras do Firestore consultam este documento)
+    storageService.saveAccessRulesCloud(rules);
   }
 
   addEmailToProfile(profile, email) {
